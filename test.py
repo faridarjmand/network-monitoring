@@ -1,79 +1,74 @@
-#!/usr/bin/python
-# -*- coding: utf-8 -*-
+"""Synthetic offline tests. No real network traffic or capture privileges needed."""
+import io
+import ipaddress
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from dump import CaptureError, analyze, ipv4_endpoints, main, pcap_packets, read_allowlist, write_report
 
-import os
-import sys
-import pcapy
-import getopt
-import ConfigParser
-from time import strftime
-from impacket.ImpactPacket import IP
-from impacket.ImpactDecoder import EthDecoder
 
-##############################
-########## Variable ##########
-##############################
+def ethernet_ipv4(src, dst):
+    ip = b'\x45\x00\x00\x14' + b'\x00' * 8 + ipaddress.IPv4Address(src).packed + ipaddress.IPv4Address(dst).packed
+    return b'\x00' * 12 + b'\x08\x00' + ip
 
-config = ConfigParser.ConfigParser()
-config.read("dump.cfg")
-dev = config.get("Variable", "dev")
-dump_file = strftime("%Y-%m-%d-%H.pcap")
-input_file = config.get("Variable", "input_file")
-white_file = config.get("Variable", "white_file")
-black_file = config.get("Variable", "black_file")
-tmp_file = config.get("Variable", "tmp_file")
-packet_limit = config.getint("Variable", "packet_limit")
-max_bytes = config.getint("Variable", "max_bytes")
-promiscuous = config.getboolean("Variable", "promiscuous")
-read_timeout = config.getint("Variable", "read_timeout")
-white_list = list(set([line.strip() for line in open(white_file, 'r')]))
 
-###############################
-########## Functions ##########
-###############################
+def sample_pcap(frames, endian='<', linktype=1):
+    data = struct.pack(endian + 'IHHIIII', 0xA1B2C3D4, 2, 4, 0, 0, 65535, linktype)
+    for frame in frames:
+        data += struct.pack(endian + 'IIII', 0, 0, len(frame), len(frame)) + frame
+    return data
 
-def write_packet(hdr, data):
-	dumper.dump(hdr, data)
 
-def read_packet(hdr, data):
-	ether = decoder.decode(data)
-	if ether.get_ether_type() == IP.ethertype:
-  		iphdr = ether.child()
-  		DES = iphdr.get_ip_dst()
-  		SRC = iphdr.get_ip_src()
-		file = open(tmp_file,"a+")
-		file.write(DES, "\n")
-                file.write(SRC, "\n")
-		file.close()
+class NetworkTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.pcap = self.root / 'sample.pcap'
+        self.allow = self.root / 'allow.txt'
+        self.report = self.root / 'report.txt'
+        self.src, self.dst = '192.0.2.1', '198.51.100.2'
+        self.frame = ethernet_ipv4(self.src, self.dst)
+        self.pcap.write_bytes(sample_pcap([self.frame, self.frame, b'\x00'*60]))
+        self.allow.write_text(self.src + '\n# comment\n')
 
-def check():
-	if(os.getuid() or os.geteuid()):
-		print ("Requires root access")
-		exit (1)
-	if not dev in pcapy.findalldevs():
-		print ("Bad interface " + dev)
-		exit (1)
-	pr = pcapy.open_live(dev, 65536, True, 0)
-	if pr.datalink() != pcapy.DLT_EN10MB:
-		print ("Interface not Ethernet " + dev)
+    def tearDown(self): self.tmp.cleanup()
 
-##############################
-############ Main ############
-##############################
+    def test_extract(self):
+        self.assertEqual(ipv4_endpoints(self.frame),(self.src,self.dst))
+        self.assertEqual(ipv4_endpoints(b'\x00'*60),())
+        self.assertEqual(ipv4_endpoints(b'\x00'*10),())
 
-decoder = EthDecoder()
+    def test_deduplicate_and_allowlist(self):
+        self.assertEqual(analyze(self.pcap,read_allowlist(self.allow)),[self.dst])
 
-check()
-pcap = pcapy.open_live(dev, max_bytes, promiscuous, read_timeout)
-dumper = pcap.dump_open(dump_file)
-pcap.loop(packet_limit, write_packet)
+    def test_endianness_and_limit(self):
+        self.assertEqual(list(pcap_packets(io.BytesIO(sample_pcap([self.frame]*3,'>')),2)),[self.frame]*2)
 
-pcap = pcapy.open_offline(dump_file)
-pcap.loop(packet_limit, read_packet)
-all_list = list(set([line.strip() for line in open(tmp_file, 'r')]))
-file = open(black_file,"a+")
-for ip in all_list:
-  if ip not in white_list:
-    print ("%s is not in %s" % (ip, white_file))
-    file.write(ip); file.write("\n")
-file.close()
+    def test_truncated_records(self):
+        with self.assertRaises(CaptureError): list(pcap_packets(io.BytesIO(sample_pcap([self.frame])[:-1])))
+
+    def test_non_ethernet(self):
+        with self.assertRaises(CaptureError): list(pcap_packets(io.BytesIO(sample_pcap([],linktype=101))))
+
+    def test_invalid_allowlist(self):
+        self.allow.write_text('192.0.2.1\nnot-an-ip\n')
+        with self.assertRaises(ValueError): read_allowlist(self.allow)
+
+    def test_atomic_report_replaces_old_data(self):
+        self.report.write_text('old\n')
+        write_report(self.report,[self.dst])
+        self.assertEqual(self.report.read_text(),self.dst+'\n')
+        write_report(self.report,[])
+        self.assertEqual(self.report.read_text(),'')
+
+    def test_cli_offline(self):
+        config=self.root/'dump.cfg'; config.write_text('[Variable]\npacket_limit=0\n')
+        self.assertEqual(main(['--config',str(config),'-r',str(self.pcap),'--allowlist',str(self.allow),'--report',str(self.report)]),0)
+        self.assertEqual(self.report.read_text(),self.dst+'\n')
+
+    def test_no_default_live_capture(self):
+        config=self.root/'dump.cfg'; config.write_text('[Variable]\npacket_limit=100\n')
+        self.assertEqual(main(['--config',str(config)]),1)
+
+if __name__=='__main__': unittest.main()

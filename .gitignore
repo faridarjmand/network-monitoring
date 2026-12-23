@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.pcap
+*.pcapng
+*.pcap.gz
+unlisted-report.txt
+.network-report-*

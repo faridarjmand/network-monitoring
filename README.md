@@ -4,11 +4,11 @@
 
 **Inspect network traffic. Identify unexpected network endpoints.**
 
-A lightweight Python packet-capture and IPv4 endpoint analysis prototype built around libpcap, Pcapy and Impacket.
+A lightweight Python packet-capture and IPv4 endpoint analysis prototype using standard-library Python for offline PCAP inspection and optional tcpdump for authorized live capture.
 
-![Python](https://img.shields.io/badge/Python-2.x_legacy-3776AB?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Traffic analysis](https://img.shields.io/badge/Network-PCAP-16834b)
-![Status](https://img.shields.io/badge/status-legacy_prototype-d97706)
+![Status](https://img.shields.io/badge/status-modernized-16834b)
 
 </div>
 
@@ -16,7 +16,7 @@ A lightweight Python packet-capture and IPv4 endpoint analysis prototype built a
 
 Network Monitoring was built to collect network packets, extract source and destination IPv4 addresses from recorded traffic, and compare the observed endpoints against a configurable allowlist. It can help an administrator investigate unexpected connections in an authorized environment.
 
-This is an early prototype rather than a production intrusion detection system. An IP address absent from the allowlist is a candidate for investigation, **not proof of malicious activity**.
+The original prototype has been modernized to Python 3. It remains a firewall-review aid rather than a production intrusion detection system. An IP address absent from the allowlist is a candidate for investigation, **not proof of malicious activity**.
 
 ## Why I built it
 
@@ -42,7 +42,7 @@ flowchart LR
 The main script has two distinct modes:
 
 - **Capture mode:** records packets from a configured interface into a PCAP file.
-- **Offline analysis mode:** reads a recorded PCAP, decodes Ethernet/IPv4 headers, deduplicates source and destination addresses, and appends addresses absent from the allowlist to the configured report file.
+- **Offline analysis mode:** reads a recorded PCAP, decodes Ethernet/IPv4 headers, deduplicates source and destination addresses, and writes a fresh, deduplicated report of addresses absent from the allowlist.
 
 ## Repository structure
 
@@ -51,46 +51,61 @@ The main script has two distinct modes:
 | `dump.py` | Main capture and offline-analysis script |
 | `dump.cfg` | Capture interface, paths, packet limits and timeout configuration |
 | `white_list.txt` | Allowlisted IPv4 addresses, one per line |
-| `black_list.txt` | Append-only output of observed addresses not found in the allowlist |
-| `test.py` | Early experimental script; not an automated unit-test suite |
+| `black_list.txt` | Legacy report file retained for historical context |
+| `unlisted-report.txt` | Default generated per-run report (ignored by Git) |
+| `test.py` | Automated tests using synthetic offline PCAPs |
+
+## Quick start
+
+Requires **Python 3.10+**. Offline analysis has no third-party dependencies and does not require network privileges.
+
+```bash
+git clone https://github.com/faridarjmand/network-monitoring.git
+cd network-monitoring
+python3 dump.py --help
+```
+
+To analyze an existing authorized Ethernet PCAP (replace the filename with your own trusted capture):
+
+```bash
+python3 dump.py -r sample.pcap --allowlist white_list.txt --report unlisted-report.txt --limit 0
+```
+
+The report contains one unique unlisted IPv4 address per line, sorted by address. It replaces the previous report atomically only after successful analysis. Set `--limit 0` to process the entire offline file. No traffic is collected unless you deliberately select `--capture`.
+
+### Live capture (optional)
+
+The explicit capture mode requires `tcpdump` and appropriate local privileges, and creates a new file rather than overwriting an existing capture. Use only in an authorized environment. The `-i` interface and `-w` destination options are available with `--capture`. Captures may contain sensitive traffic, so protect them and never commit them to a public repository.
 
 ## Configuration
 
-Settings are read from `dump.cfg` in the working directory. Review and adapt the interface and file paths for your own lab.
+Settings are read from `dump.cfg` in the working directory. Use `--config` to select another file.
 
 | Setting | Meaning |
 | --- | --- |
-| `dev` | Network interface for capture mode |
-| `dump_file` | Output PCAP filename; `None` uses a timestamped filename |
-| `input_file` | Existing PCAP to analyze; `None` selects capture mode |
-| `white_file` / `black_file` | Allowlist and unlisted-endpoint report paths |
-| `tmp_file` | Intermediate text file for observed IP addresses (despite its default `.pcap` suffix) |
-| `packet_limit` | Maximum packets processed by each loop |
-| `max_bytes` | Maximum number of bytes captured per packet |
-| `promiscuous` | Whether promiscuous mode is requested for capture |
-| `read_timeout` | Capture read timeout passed to Pcapy |
+| `dev` | Interface used only when `--capture` is selected |
+| `input_file` | Optional existing PCAP path for offline analysis; `None` requires `-r` |
+| `white_file` / `black_file` | Allowlist and per-run report paths |
+| `packet_limit` | Maximum packets processed; `0` means all in offline mode |
+| `max_bytes` | Maximum bytes captured per packet in optional capture mode |
+| `promiscuous` | Whether promiscuous mode is requested; disabled by default |
 
-The CLI also defines the following options: `-i <interface>`, `-r <input-pcap>`, and `-w <output-pcap>`.
+Legacy `tmp_file`, `dump_file`, and `read_timeout` settings are no longer used. The modern offline path reads each frame once and retains a set of unique unlisted endpoints, without creating an intermediate traffic-address file.
 
-## Requirements and status
+## Testing
 
-The original implementation uses **Python 2**, `ConfigParser`, `pcapy` (libpcap bindings) and `impacket`. Python 2 is end-of-life; the code has not been validated against modern Python or current library versions. A maintained Python 3 port and automated tests are recommended before deployment.
+```bash
+python3 -m unittest -v
+```
 
-Use a disposable lab or authorized packet captures for experiments. Live capture requires suitable privileges; PCAP files can contain sensitive traffic, so store them securely and do not commit them to a public repository.
+The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement and the offline CLI. No real network traffic is captured during tests.
 
-### Known limitations
+## Current limitations and roadmap
 
-- Ethernet/IPv4 endpoint extraction only; no IPv6 or higher-layer analysis.
-- Unlisted addresses are reported, not automatically blocked.
-- Temporary and report files are appended to; use a clean workspace for independent analysis runs.
-- The experimental script and compression helper need maintenance. Compatibility, error handling and permissions should be improved and tested before production use.
-
-## Roadmap
-
-- Port to maintained Python 3 and supported packet-capture libraries.
-- Add offline PCAP fixtures and repeatable unit tests.
-- Improve configuration validation, error handling and output formats.
-- Add IPv6 support and per-run reporting.
+- Classic PCAP with Ethernet and IPv4 is supported in this increment. PCAPNG, IPv6, VLAN and other link types are not yet supported.
+- Unlisted addresses are reported, never automatically blocked.
+- The optional live capture wrapper has not been exercised against a real network in the test suite.
+- Next: structured reporting and CIDR allowlists, followed by expanded protocol support and tests.
 
 ## Creator
 
