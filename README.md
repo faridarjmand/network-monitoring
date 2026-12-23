@@ -18,6 +18,14 @@ Network Monitoring was built to collect network packets, extract source and dest
 
 This is an early prototype rather than a production intrusion detection system. An IP address absent from the allowlist is a candidate for investigation, **not proof of malicious activity**.
 
+## Why I built it
+
+I originally developed this tool for a large-scale, high-traffic production environment with approximately 500 servers and millions of requests per second across the wider infrastructure.
+
+The challenge was to make firewall administration evidence-driven: manually adding rules without understanding existing traffic could introduce mistakes or disrupt legitimate connectivity. Network Monitoring helped collect observed network endpoints, compare them against the approved allowlist, and surface previously unlisted IP addresses for review before firewall rules were updated.
+
+The goal was to reduce manual guesswork and the operational risk of firewall changes. The tool reports observed IP addresses; decisions about firewall policies remain with the operator. Infrastructure scale describes the original environment, not a measured throughput benchmark for this prototype.
+
 ## How it works
 
 ```mermaid
