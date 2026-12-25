@@ -5,4 +5,5 @@ __pycache__/
 *.pcapng
 *.pcap.gz
 unlisted-report.txt
+unlisted-report.json
 .network-report-*

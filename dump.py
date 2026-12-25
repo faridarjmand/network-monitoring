@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import ipaddress
+import json
 import os
 import shutil
 import struct
@@ -67,37 +68,79 @@ def ipv4_endpoints(frame):
 
 
 def read_allowlist(path):
-    """Parse one IPv4 address per line; comments and whitespace are allowed."""
-    addresses = set()
+    """Parse IPv4 addresses and CIDR networks; comments and whitespace are allowed."""
+    networks = set()
     for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
         value = line.split('#', 1)[0].strip()
         if not value:
             continue
         try:
-            addresses.add(str(ipaddress.IPv4Address(value)))
-        except ipaddress.AddressValueError as exc:
-            raise ValueError(f'{path}:{number}: expected a valid IPv4 address') from exc
-    return addresses
+            networks.add(ipaddress.IPv4Network(value, strict=True))
+        except ValueError as exc:
+            raise ValueError(
+                f'{path}:{number}: expected a valid IPv4 address or aligned CIDR network'
+            ) from exc
+    return tuple(ipaddress.collapse_addresses(networks))
+
+
+def analyze_run(path, allowlist, limit=0):
+    """Return exact counts for the processed records and unique IPv4 endpoints."""
+    if limit < 0:
+        raise ValueError('Packet limit cannot be negative.')
+    # Keep one classification per address. Repeated packets never increment
+    # unique endpoint counts; an address appearing in both directions is one.
+    seen = set()
+    unlisted = set()
+    packets = ipv4_packets = observations = 0
+    networks = tuple(
+        ipaddress.IPv4Network(network, strict=True) for network in allowlist
+    )
+    with path.open('rb') as stream:
+        for frame in pcap_packets(stream, limit):
+            packets += 1
+            endpoints = ipv4_endpoints(frame)
+            if not endpoints:
+                continue
+            ipv4_packets += 1
+            observations += len(endpoints)
+            for endpoint in endpoints:
+                address = ipaddress.IPv4Address(endpoint)
+                if address not in seen:
+                    seen.add(address)
+                    if not any(address in network for network in networks):
+                        unlisted.add(address)
+    addresses = [str(address) for address in sorted(unlisted)]
+    return {
+        'schema_version': 1,
+        'packets_processed': packets,
+        'ipv4_packets': ipv4_packets,
+        'skipped_packets': packets - ipv4_packets,
+        'endpoint_observations': observations,
+        'unique_endpoints': len(seen),
+        'unique_allowlisted_endpoints': len(seen) - len(unlisted),
+        'unique_unlisted_endpoints': len(unlisted),
+        'unlisted_endpoints': addresses,
+    }
 
 
 def analyze(path, allowlist, limit=0):
-    """Stream a capture; retain only a set of unique unlisted IPv4 endpoints."""
-    unlisted = set()
-    with path.open('rb') as stream:
-        for frame in pcap_packets(stream, limit):
-            for endpoint in ipv4_endpoints(frame):
-                if endpoint not in allowlist:
-                    unlisted.add(endpoint)
-    return sorted(unlisted, key=ipaddress.IPv4Address)
+    """Compatibility wrapper returning only sorted unlisted addresses."""
+    return analyze_run(path, allowlist, limit)['unlisted_endpoints']
 
 
-def write_report(path, addresses):
-    """Atomically replace a per-run report, rather than appending stale results."""
+def write_report(path, addresses, *, report_format='text'):
+    """Atomically replace a per-run text list or structured JSON report."""
+    if report_format not in ('text', 'json'):
+        raise ValueError('Report format must be text or json.')
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.network-report-', dir=path.parent, text=True)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as output:
-            output.writelines(f'{address}\n' for address in addresses)
+            if report_format == 'json':
+                json.dump(addresses, output, indent=2)
+                output.write('\n')
+            else:
+                output.writelines(f'{address}\n' for address in addresses)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
@@ -141,6 +184,8 @@ def main(argv=None):
     parser.add_argument('--config', type=Path, default=Path('dump.cfg'))
     parser.add_argument('--allowlist', type=Path)
     parser.add_argument('--report', type=Path)
+    parser.add_argument('--format', dest='report_format', choices=('text', 'json'),
+                        default='text', help='Offline report format (default: text).')
     parser.add_argument('--limit', type=int, help='Maximum packets; 0 means all packets in offline mode.')
     args = parser.parse_args(argv)
     try:
@@ -149,6 +194,8 @@ def main(argv=None):
         if limit < 0:
             raise ValueError('Packet limit cannot be negative.')
         if args.capture:
+            if args.report_format != 'text' or args.report or args.allowlist:
+                raise ValueError('Report format, allowlist and report options are for offline analysis.')
             interface = args.interface or cfg.get('dev', '')
             dest = args.write or Path(strftime('%Y-%m-%d-%H%M%S.pcap'))
             capture(interface, dest, limit, cfg.getint('max_bytes', fallback=1024),
@@ -162,12 +209,18 @@ def main(argv=None):
         if source is None:
             raise ValueError('Supply -r <capture.pcap> or explicitly select --capture.')
         allowlist_path = args.allowlist or Path(cfg.get('white_file', 'white_list.txt'))
-        report = args.report or Path(cfg.get('black_file', 'unlisted-report.txt'))
+        default_report = Path(cfg.get('black_file', 'unlisted-report.txt'))
+        if args.report_format == 'json':
+            default_report = default_report.with_suffix('.json')
+        report = args.report or default_report
         if report.resolve() in (source.resolve(), allowlist_path.resolve(), args.config.resolve()):
             raise ValueError('Report must not overwrite an input, allowlist or configuration file.')
-        unlisted = analyze(source, read_allowlist(allowlist_path), limit)
-        write_report(report, unlisted)
-        print(f'{len(unlisted)} unique unlisted IPv4 endpoint(s); report: {report}')
+        result = analyze_run(source, read_allowlist(allowlist_path), limit)
+        contents = result if args.report_format == 'json' else result['unlisted_endpoints']
+        write_report(report, contents, report_format=args.report_format)
+        print(f"{result['packets_processed']} packet(s) processed; "
+              f"{result['unique_unlisted_endpoints']} unique unlisted IPv4 endpoint(s); "
+              f"report: {report}")
         return 0
     except (OSError, ValueError, configparser.Error, subprocess.CalledProcessError) as exc:
         print(f'Error: {exc}', file=sys.stderr)
