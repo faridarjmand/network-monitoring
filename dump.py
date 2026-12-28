@@ -20,6 +20,8 @@ PCAP_MAGIC = {
     b'\x4d\x3c\xb2\xa1': '<', b'\xa1\xb2\x3c\x4d': '>',
 }
 MAX_PACKET = 16 * 1024 * 1024
+VLAN_ETHERTYPES = frozenset((0x8100, 0x88A8))
+MAX_VLAN_TAGS = 8
 
 
 class CaptureError(ValueError):
@@ -56,65 +58,120 @@ def pcap_packets(stream, limit=0):
         yield packet
 
 
+def _ethernet_payload(frame):
+    """Return EtherType, IP header offset and tag count, or None if malformed."""
+    if len(frame) < 14:
+        return None
+    ether_type = int.from_bytes(frame[12:14], 'big')
+    offset = 14
+    tags = 0
+    while ether_type in VLAN_ETHERTYPES:
+        # A VLAN header carries a 2-byte TCI followed by the next EtherType.
+        if len(frame) < offset + 4 or tags == MAX_VLAN_TAGS:
+            return None
+        ether_type = int.from_bytes(frame[offset + 2:offset + 4], 'big')
+        offset += 4
+        tags += 1
+    return ether_type, offset, tags
+
+
+def _decode_endpoints(frame):
+    """Return address objects and tag count from a valid IPv4/IPv6 base header."""
+    payload = _ethernet_payload(frame)
+    if payload is None:
+        return (), 0
+    ether_type, offset, tags = payload
+    if ether_type == 0x0800:
+        if len(frame) < offset + 20:
+            return (), tags
+        ip = frame[offset:offset + 20]
+        ihl = (ip[0] & 15) * 4
+        total_length = int.from_bytes(ip[2:4], 'big')
+        if ip[0] >> 4 != 4 or ihl < 20 or total_length < ihl or len(frame) < offset + ihl:
+            return (), tags
+        return (ipaddress.IPv4Address(ip[12:16]), ipaddress.IPv4Address(ip[16:20])), tags
+    if ether_type == 0x86DD:
+        if len(frame) < offset + 40 or frame[offset] >> 4 != 6:
+            return (), tags
+        # The fixed IPv6 header contains both endpoints even when extension
+        # headers or payload bytes are absent because of the capture snaplen.
+        return (ipaddress.IPv6Address(frame[offset + 8:offset + 24]),
+                ipaddress.IPv6Address(frame[offset + 24:offset + 40])), tags
+    return (), tags
+
+
+def ip_endpoints(frame):
+    """Return source/destination IP strings from an Ethernet (optionally VLAN) frame."""
+    return tuple(map(str, _decode_endpoints(frame)[0]))
+
+
 def ipv4_endpoints(frame):
-    """Return source/destination IPv4 strings from an Ethernet frame, if present."""
-    if len(frame) < 34 or frame[12:14] != b'\x08\x00':
-        return ()
-    ip = frame[14:34]
-    ihl = (ip[0] & 15) * 4
-    if ip[0] >> 4 != 4 or ihl < 20 or len(frame) - 14 < ihl:
-        return ()
-    return (str(ipaddress.IPv4Address(ip[12:16])), str(ipaddress.IPv4Address(ip[16:20])))
+    """Compatibility helper returning IPv4 source/destination strings only."""
+    endpoints, _ = _decode_endpoints(frame)
+    return tuple(map(str, endpoints)) if endpoints and endpoints[0].version == 4 else ()
 
 
 def read_allowlist(path):
-    """Parse IPv4 addresses and CIDR networks; comments and whitespace are allowed."""
-    networks = set()
+    """Parse IPv4/IPv6 hosts and CIDRs; comments and whitespace are allowed."""
+    networks = {4: set(), 6: set()}
     for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
         value = line.split('#', 1)[0].strip()
         if not value:
             continue
         try:
-            networks.add(ipaddress.IPv4Network(value, strict=True))
+            # Scoped IPv6 literals are interface-dependent, unlike packet addresses.
+            if '%' in value:
+                raise ValueError('Scoped addresses are unsupported.')
+            network = ipaddress.ip_network(value, strict=True)
+            networks[network.version].add(network)
         except ValueError as exc:
             raise ValueError(
-                f'{path}:{number}: expected a valid IPv4 address or aligned CIDR network'
+                f'{path}:{number}: expected a valid IPv4/IPv6 address or aligned CIDR network'
             ) from exc
-    return tuple(ipaddress.collapse_addresses(networks))
+    # collapse_addresses rejects mixed address families.
+    return tuple(network for version in (4, 6)
+                 for network in ipaddress.collapse_addresses(networks[version]))
 
 
 def analyze_run(path, allowlist, limit=0):
-    """Return exact counts for the processed records and unique IPv4 endpoints."""
+    """Return exact counts for processed records and unique IPv4/IPv6 endpoints."""
     if limit < 0:
         raise ValueError('Packet limit cannot be negative.')
     # Keep one classification per address. Repeated packets never increment
     # unique endpoint counts; an address appearing in both directions is one.
     seen = set()
     unlisted = set()
-    packets = ipv4_packets = observations = 0
-    networks = tuple(
-        ipaddress.IPv4Network(network, strict=True) for network in allowlist
-    )
+    packets = ipv4_packets = ipv6_packets = vlan_tagged_packets = observations = 0
+    networks = {4: [], 6: []}
+    for network in allowlist:
+        parsed = ipaddress.ip_network(network, strict=True)
+        networks[parsed.version].append(parsed)
     with path.open('rb') as stream:
         for frame in pcap_packets(stream, limit):
             packets += 1
-            endpoints = ipv4_endpoints(frame)
+            endpoints, tags = _decode_endpoints(frame)
             if not endpoints:
                 continue
-            ipv4_packets += 1
+            if endpoints[0].version == 4:
+                ipv4_packets += 1
+            else:
+                ipv6_packets += 1
+            if tags:
+                vlan_tagged_packets += 1
             observations += len(endpoints)
-            for endpoint in endpoints:
-                address = ipaddress.IPv4Address(endpoint)
+            for address in endpoints:
                 if address not in seen:
                     seen.add(address)
-                    if not any(address in network for network in networks):
+                    if not any(address in network for network in networks[address.version]):
                         unlisted.add(address)
-    addresses = [str(address) for address in sorted(unlisted)]
+    addresses = [str(address) for address in sorted(unlisted, key=lambda a: (a.version, int(a)))]
     return {
-        'schema_version': 1,
+        'schema_version': 2,
         'packets_processed': packets,
         'ipv4_packets': ipv4_packets,
-        'skipped_packets': packets - ipv4_packets,
+        'ipv6_packets': ipv6_packets,
+        'vlan_tagged_packets': vlan_tagged_packets,
+        'skipped_packets': packets - ipv4_packets - ipv6_packets,
         'endpoint_observations': observations,
         'unique_endpoints': len(seen),
         'unique_allowlisted_endpoints': len(seen) - len(unlisted),
@@ -219,7 +276,7 @@ def main(argv=None):
         contents = result if args.report_format == 'json' else result['unlisted_endpoints']
         write_report(report, contents, report_format=args.report_format)
         print(f"{result['packets_processed']} packet(s) processed; "
-              f"{result['unique_unlisted_endpoints']} unique unlisted IPv4 endpoint(s); "
+              f"{result['unique_unlisted_endpoints']} unique unlisted IP endpoint(s); "
               f"report: {report}")
         return 0
     except (OSError, ValueError, configparser.Error, subprocess.CalledProcessError) as exc:

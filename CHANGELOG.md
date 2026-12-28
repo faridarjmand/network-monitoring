@@ -1,5 +1,12 @@
 # Changelog
 
+## Dual-stack endpoint and VLAN support
+
+- Decode IPv4 and IPv6 base headers from untagged Ethernet and standard 802.1Q/802.1ad VLAN frames, including bounded stacked tags. Skip malformed headers without treating them as endpoints.
+- Accept mixed IPv4/IPv6 host and CIDR allowlists, collapse overlapping networks separately by family, and order unlisted addresses IPv4-first then IPv6 numerically.
+- Introduce JSON schema version 2 with IPv6 and VLAN-tagged decoded packet counts; maintain the line-oriented text format and IPv4 extraction helper.
+- Add synthetic offline tests for dual-stack packets, VLAN tags, malformed/truncated headers, counts, mixed allowlists and text/JSON output.
+
 ## Structured reports and CIDR allowlists
 
 - Accept IPv4 hosts and aligned CIDR networks, collapse overlaps, and report invalid entries with line numbers.

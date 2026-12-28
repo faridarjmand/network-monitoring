@@ -6,12 +6,25 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from dump import CaptureError, analyze, analyze_run, ipv4_endpoints, main, pcap_packets, read_allowlist, write_report
+from dump import CaptureError, analyze, analyze_run, ip_endpoints, ipv4_endpoints, main, pcap_packets, read_allowlist, write_report
 
 
 def ethernet_ipv4(src, dst):
     ip = b'\x45\x00\x00\x14' + b'\x00' * 8 + ipaddress.IPv4Address(src).packed + ipaddress.IPv4Address(dst).packed
     return b'\x00' * 12 + b'\x08\x00' + ip
+
+
+def ethernet_ipv6(src, dst, payload=b'', next_header=59):
+    ip = struct.pack('!IHBB', 0x60000000, len(payload), next_header, 64)
+    ip += ipaddress.IPv6Address(src).packed + ipaddress.IPv6Address(dst).packed
+    return b'\x00' * 12 + b'\x86\xdd' + ip + payload
+
+
+def tagged(frame, *types):
+    """Wrap synthetic Ethernet frames in single or stacked VLAN tags."""
+    tags = b''.join(struct.pack('!HH', ether_type, 100 + i)
+                    for i, ether_type in enumerate(types))
+    return frame[:12] + tags + frame[12:]
 
 
 def sample_pcap(frames, endian='<', linktype=1):
@@ -79,7 +92,7 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(result['unlisted_endpoints'], ['198.51.100.3'])
 
     def test_invalid_cidr_has_line_number(self):
-        for bad in ('192.0.2.1/24', '192.0.2.0/33', '2001:db8::/32',
+        for bad in ('192.0.2.1/24', '192.0.2.0/33', '2001:db8::1/32', '2001:db8::/129', 'fe80::1%eth0',
                     'not-an-ip'):
             with self.subTest(bad=bad):
                 self.allow.write_text('# example\n' + bad + '\n')
@@ -92,9 +105,11 @@ class NetworkTests(unittest.TestCase):
             ethernet_ipv4(self.src, self.src), b'\x00' * 60,
         ]))
         self.assertEqual(analyze_run(self.pcap, read_allowlist(self.allow)), {
-            'schema_version': 1,
+            'schema_version': 2,
             'packets_processed': 5,
             'ipv4_packets': 4,
+            'ipv6_packets': 0,
+            'vlan_tagged_packets': 0,
             'skipped_packets': 1,
             'endpoint_observations': 8,
             'unique_endpoints': 2,
@@ -166,6 +181,99 @@ class NetworkTests(unittest.TestCase):
         original = self.pcap.read_bytes()
         self.assertEqual(main(args + ['--report', str(self.pcap)]), 1)
         self.assertEqual(self.pcap.read_bytes(), original)
+
+    def test_ipv6_and_vlan_extract(self):
+        v6 = ethernet_ipv6('2001:db8::1', '2001:db8:1::2')
+        self.assertEqual(ip_endpoints(v6), ('2001:db8::1', '2001:db8:1::2'))
+        self.assertEqual(ipv4_endpoints(v6), ())
+        self.assertEqual(ip_endpoints(tagged(v6, 0x8100)), ip_endpoints(v6))
+        self.assertEqual(ip_endpoints(tagged(v6, 0x88A8, 0x8100)), ip_endpoints(v6))
+        self.assertEqual(ip_endpoints(tagged(v6, *([0x8100] * 8))), ip_endpoints(v6))
+        self.assertEqual(ipv4_endpoints(tagged(self.frame, 0x8100)), (self.src, self.dst))
+        self.assertEqual(ipv4_endpoints(tagged(self.frame, 0x88A8, 0x8100)), (self.src, self.dst))
+
+    def test_mixed_allowlist_family_collapse_and_boundaries(self):
+        self.allow.write_text('192.0.2.0/25\n192.0.2.128/25\n'
+                              '2001:db8::/65\n2001:db8:0:0:8000::/65\n'
+                              '2001:DB8::1\n')
+        networks = read_allowlist(self.allow)
+        self.assertEqual(tuple(map(str, networks)), ('192.0.2.0/24', '2001:db8::/64'))
+        self.pcap.write_bytes(sample_pcap([
+            ethernet_ipv4('192.0.2.0', '192.0.2.255'),
+            ethernet_ipv6('2001:db8::', '2001:db8::ffff:ffff:ffff:ffff'),
+            ethernet_ipv6('2001:db8:0:1::1', '::ffff:192.0.2.1'),
+            ethernet_ipv4('198.51.100.2', '198.51.100.10'),
+        ]))
+        result = analyze_run(self.pcap, networks)
+        self.assertEqual(result['unique_allowlisted_endpoints'], 4)
+        self.assertEqual(result['unlisted_endpoints'], [
+            '198.51.100.2', '198.51.100.10', str(ipaddress.IPv6Address('::ffff:192.0.2.1')), '2001:db8:0:1::1'])
+
+    def test_mixed_report_counters_deduplicate_across_tags(self):
+        v6 = ethernet_ipv6('2001:db8::1', '2001:db8::2')
+        arp = b'\x00' * 12 + b'\x08\x06' + b'\x00' * 40
+        self.allow.write_text('192.0.2.0/24\n2001:db8::1\n')
+        self.pcap.write_bytes(sample_pcap([
+            self.frame, tagged(self.frame, 0x8100), v6,
+            tagged(v6, 0x88A8, 0x8100),
+            ethernet_ipv6('2001:db8::2', '2001:db8::1'),
+            tagged(arp, 0x8100), b'\x00' * 10,
+        ], endian='>'))
+        self.assertEqual(analyze_run(self.pcap, read_allowlist(self.allow)), {
+            'schema_version': 2, 'packets_processed': 7, 'ipv4_packets': 2,
+            'ipv6_packets': 3, 'vlan_tagged_packets': 2, 'skipped_packets': 2,
+            'endpoint_observations': 10, 'unique_endpoints': 4,
+            'unique_allowlisted_endpoints': 2, 'unique_unlisted_endpoints': 2,
+            'unlisted_endpoints': [self.dst, '2001:db8::2'],
+        })
+        limited = analyze_run(self.pcap, read_allowlist(self.allow), limit=3)
+        self.assertEqual((limited['packets_processed'], limited['ipv4_packets'],
+                          limited['ipv6_packets'], limited['vlan_tagged_packets']), (3, 2, 1, 1))
+
+    def test_truncated_or_malformed_ip_and_vlan(self):
+        v6 = ethernet_ipv6('2001:db8::1', '2001:db8::2')
+        malformed = [
+            v6[:-1], v6[:14] + b'\x40' + v6[15:],
+            tagged(v6, 0x8100)[:16],
+            tagged(v6, 0x88A8, 0x8100)[:20],
+            tagged(self.frame, *([0x8100] * 9)),
+            self.frame[:16] + b'\x00\x10' + self.frame[18:],
+            self.frame[:14] + b'\x46' + self.frame[15:],
+        ]
+        for frame in malformed:
+            with self.subTest(frame=frame):
+                self.assertEqual(ip_endpoints(frame), ())
+        self.pcap.write_bytes(sample_pcap(malformed))
+        result = analyze_run(self.pcap, ())
+        self.assertEqual(result['skipped_packets'], len(malformed))
+        self.assertEqual(result['unique_endpoints'], 0)
+        self.assertEqual(result['vlan_tagged_packets'], 0)
+
+    def test_ipv6_fixed_header_usable_when_payload_truncated(self):
+        # A capture may contain the full base header but omit extension/payload bytes.
+        frame = ethernet_ipv6('2001:db8::a', '2001:db8::b', b'\x00' * 8, next_header=0)
+        self.assertEqual(ip_endpoints(frame[:54]), ('2001:db8::a', '2001:db8::b'))
+
+    def test_cli_mixed_text_json_and_v6_only_allowlist(self):
+        self.pcap.write_bytes(sample_pcap([
+            tagged(ethernet_ipv6('2001:db8::10', '2001:db8::2'), 0x8100),
+            self.frame,
+        ]))
+        self.allow.write_text('::/0\n')
+        config = self.root / 'dump.cfg'
+        config.write_text('[Variable]\npacket_limit=0\n')
+        args = ['--config', str(config), '-r', str(self.pcap),
+                '--allowlist', str(self.allow), '--report', str(self.report)]
+        self.assertEqual(main(args), 0)
+        self.assertEqual(self.report.read_text(), self.src + '\n' + self.dst + '\n')
+        self.allow.write_text('0.0.0.0/0\n')
+        self.assertEqual(main(args + ['--format', 'json']), 0)
+        result = json.loads(self.report.read_text())
+        self.assertEqual(result['schema_version'], 2)
+        self.assertEqual(result['unlisted_endpoints'], ['2001:db8::2', '2001:db8::10'])
+        self.assertEqual(result['ipv6_packets'], 1)
+        self.assertEqual(result['vlan_tagged_packets'], 1)
+        self.assertEqual(result['skipped_packets'], 0)
 
     def test_no_default_live_capture(self):
         config=self.root/'dump.cfg'; config.write_text('[Variable]\npacket_limit=100\n')

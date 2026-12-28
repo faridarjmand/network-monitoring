@@ -4,7 +4,7 @@
 
 **Inspect network traffic. Identify unexpected network endpoints.**
 
-A lightweight Python packet-capture and IPv4 endpoint analysis prototype using standard-library Python for offline PCAP inspection and optional tcpdump for authorized live capture.
+A lightweight Python packet-capture and IPv4/IPv6 endpoint analysis prototype using standard-library Python for offline PCAP inspection and optional tcpdump for authorized live capture.
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Traffic analysis](https://img.shields.io/badge/Network-PCAP-16834b)
@@ -14,9 +14,9 @@ A lightweight Python packet-capture and IPv4 endpoint analysis prototype using s
 
 ## Overview
 
-Network Monitoring was built to collect network packets, extract source and destination IPv4 addresses from recorded traffic, and compare the observed endpoints against a configurable allowlist. It can help an administrator investigate unexpected connections in an authorized environment.
+Network Monitoring was built to collect network packets, extract source and destination IPv4/IPv6 addresses from recorded traffic, and compare the observed endpoints against a configurable allowlist. It can help an administrator investigate unexpected connections in an authorized environment.
 
-The original prototype has been modernized to Python 3 and now supports structured per-run reports and IPv4 CIDR allowlists. It remains a firewall-review aid rather than a production intrusion detection system. An IP address absent from the allowlist is a candidate for investigation, **not proof of malicious activity**.
+The original prototype has been modernized to Python 3 and now supports structured per-run reports and IPv4/IPv6 CIDR allowlists. It remains a firewall-review aid rather than a production intrusion detection system. An IP address absent from the allowlist is a candidate for investigation, **not proof of malicious activity**.
 
 ## Why I built it
 
@@ -33,7 +33,7 @@ flowchart LR
     A[Authorized network traffic] --> B[Packet capture]
     B --> C[PCAP file]
     D[Existing PCAP] --> C
-    C --> E[Decode Ethernet and IPv4 headers]
+    C --> E[Decode Ethernet, optional VLAN and IP headers]
     E --> F[Collect unique source and destination addresses]
     F --> G[Compare with allowlist]
     G --> H[Report unlisted endpoints]
@@ -42,7 +42,7 @@ flowchart LR
 The main script has two distinct modes:
 
 - **Capture mode:** records packets from a configured interface into a PCAP file.
-- **Offline analysis mode:** reads a recorded PCAP, decodes Ethernet/IPv4 headers, deduplicates source and destination addresses, and writes a fresh, deduplicated report of addresses absent from the allowlist.
+- **Offline analysis mode:** reads a recorded PCAP, decodes Ethernet/VLAN/IPv4/IPv6 headers, deduplicates source and destination addresses, and writes a fresh, deduplicated report of addresses absent from the allowlist.
 
 ## Repository structure
 
@@ -50,7 +50,7 @@ The main script has two distinct modes:
 | --- | --- |
 | `dump.py` | Main capture and offline-analysis script |
 | `dump.cfg` | Capture interface, paths, packet limits and timeout configuration |
-| `white_list.txt` | Allowlisted IPv4 addresses or CIDR networks, one per line |
+| `white_list.txt` | Allowlisted IPv4/IPv6 addresses or CIDR networks, one per line |
 | `black_list.txt` | Legacy report file retained for historical context |
 | `unlisted-report.txt` | Default generated text report (ignored by Git) |
 | `unlisted-report.json` | Default generated JSON report (ignored by Git) |
@@ -72,17 +72,19 @@ To analyze an existing authorized Ethernet PCAP (replace the filename with your 
 python3 dump.py -r sample.pcap --allowlist white_list.txt --report unlisted-report.txt --limit 0
 ```
 
-The report contains one unique unlisted IPv4 address per line, sorted by address. It replaces the previous report atomically only after successful analysis. Set `--limit 0` to process the entire offline file. No traffic is collected unless you deliberately select `--capture`.
+The report contains one unique unlisted IP address per line, sorted numerically within each family, IPv4 before IPv6. It replaces the previous report atomically only after successful analysis. Set `--limit 0` to process the entire offline file. No traffic is collected unless you deliberately select `--capture`.
 
 ### CIDR allowlists
 
-Allowlist entries accept individual IPv4 addresses or aligned IPv4 networks in CIDR notation. Blank lines and comments are ignored. Overlapping ranges are collapsed internally; a single address is equivalent to a /32. An invalid entry, IPv6 address, or CIDR with host bits set (such as `192.0.2.7/24`) is rejected with a line number instead of silently widened.
+Allowlist entries accept individual IPv4 or IPv6 addresses and aligned CIDR networks. Blank lines and comments are ignored. Overlapping ranges are collapsed separately by address family; a single host is equivalent to a /32 (IPv4) or /128 (IPv6). IPv4-mapped IPv6 addresses remain IPv6 addresses for matching. Invalid entries, scoped IPv6 literals (such as `fe80::1%eth0`), and CIDRs with host bits set (such as `192.0.2.7/24`) are rejected with a line number rather than silently widened.
 
 ```text
 # Documentation-only examples
 192.0.2.1
 198.51.100.0/24
 203.0.113.8/32
+2001:db8::/32
+2001:db8:1::1/128
 ```
 
 ### Structured JSON reports
@@ -93,26 +95,35 @@ python3 dump.py -r sample.pcap --allowlist white_list.txt --format json --report
 
 Text remains the default. With `--format json`, omitting `--report` changes the configured report's extension to `.json`. A successful run atomically replaces its report, including an empty result. Invalid/truncated input leaves the previous report untouched.
 
-Example for three synthetic records (two valid IPv4 packets, one skipped):
+Example for three synthetic records (one IPv4 packet, one VLAN-tagged IPv6 packet, one skipped):
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "packets_processed": 3,
-  "ipv4_packets": 2,
+  "ipv4_packets": 1,
+  "ipv6_packets": 1,
+  "vlan_tagged_packets": 1,
   "skipped_packets": 1,
   "endpoint_observations": 4,
-  "unique_endpoints": 2,
-  "unique_allowlisted_endpoints": 1,
-  "unique_unlisted_endpoints": 1,
-  "unlisted_endpoints": ["203.0.113.9"]
+  "unique_endpoints": 4,
+  "unique_allowlisted_endpoints": 2,
+  "unique_unlisted_endpoints": 2,
+  "unlisted_endpoints": ["203.0.113.9", "2001:db8:2::1"]
 }
 ```
 
-- `packets_processed` counts all PCAP records read, including unsupported or incomplete Ethernet/IPv4 frames. It respects `--limit`; it is not the total number of packets in a file if a limit is used.
-- `ipv4_packets` counts frames from which a valid IPv4 header yields endpoints; `skipped_packets` counts the others.
-- `endpoint_observations` counts both source and destination of each decoded IPv4 packet, including repeats or an address used in both directions.
-- `unique_endpoints` counts distinct observed IPv4 addresses in either direction. The allowlisted and unlisted unique counts sum to this value. Endpoints in the JSON list are only unlisted addresses, sorted numerically.
+- `packets_processed` counts all PCAP records read, including unsupported or incomplete Ethernet/VLAN/IP frames. It respects `--limit`; it is not the total number of packets in a file if a limit is used.
+- `ipv4_packets` and `ipv6_packets` count frames whose corresponding IP header yields endpoints; `skipped_packets` counts the remaining records. Their sum equals `packets_processed`.
+- `vlan_tagged_packets` counts decoded IPv4 or IPv6 records containing one or more supported VLAN tags; it is a subset of decoded IP packets, not an additional packet category. A stacked-tag packet counts once.
+- `endpoint_observations` counts both source and destination of each decoded IP packet, including repeats or an address used in both directions.
+- `unique_endpoints` counts distinct observed IPv4 or IPv6 addresses in either direction. The allowlisted and unlisted unique counts sum to this value. Endpoints in the JSON list are only unlisted addresses, sorted numerically within each family, IPv4 before IPv6.
+
+JSON consumers written for schema version 1 should account for the added IPv6 and VLAN counters and the expanded definition of endpoint totals. The text format is unchanged except that it can include IPv6 addresses.
+
+### VLAN and IPv6 decoding
+
+Classic Ethernet captures can contain untagged traffic or VLAN-tagged traffic (IEEE 802.1Q EtherType 0x8100 and 802.1ad EtherType 0x88a8, including stacked tags up to eight). Endpoints are read from the IPv4 header or the fixed 40-byte IPv6 header. The tool does not parse IPv6 extension headers or transport payloads and does not infer a VLAN-specific security policy. If a capture is snapped after a complete IP header, its endpoint addresses remain usable; truncated Ethernet, VLAN or IP headers are skipped.
 
 ### Live capture (optional)
 
@@ -139,14 +150,15 @@ Legacy `tmp_file`, `dump_file`, and `read_timeout` settings are no longer used. 
 python3 -m unittest -v
 ```
 
-The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement, CIDR boundaries, invalid CIDRs, exact counters, empty runs, input protection, JSON reports and the offline CLI. No real network traffic is captured during tests.
+The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement, CIDR boundaries, invalid CIDRs, exact counters, empty runs, input protection, JSON reports, mixed IPv4/IPv6 captures, single and stacked VLAN tags, truncated and malformed headers, capture snaplen, and offline CLI output. No real network traffic is captured during tests.
 
 ## Current limitations and roadmap
 
-- Classic PCAP with Ethernet and IPv4 is supported in this increment. PCAPNG, IPv6, VLAN and other link types are not yet supported.
+- Classic PCAP with Ethernet IPv4/IPv6 and standard 802.1Q/802.1ad VLAN tags is supported. PCAPNG, Linux cooked captures, other link types, proprietary VLAN EtherTypes, and more than eight stacked tags are unsupported.
+- Address extraction is based on captured headers; it does not validate transport payloads, reassemble fragments, decapsulate tunnels, verify checksums, parse IPv6 extension headers, or distinguish ingress interfaces and VLAN IDs in the report. The allowlist is global across VLANs.
 - Unlisted addresses are reported, never automatically blocked.
 - The optional live capture wrapper has not been exercised against a real network in the test suite.
-- Next: expanded offline protocol support for IPv6 and VLAN, with synthetic fixtures.
+- Next: richer offline format support and optional per-VLAN reporting.
 
 ## Creator
 
