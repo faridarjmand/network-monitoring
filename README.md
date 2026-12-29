@@ -49,6 +49,7 @@ The main script has two distinct modes:
 | File | Purpose |
 | --- | --- |
 | `dump.py` | Main capture and offline-analysis script |
+| `demo.py` | Generate a deterministic synthetic offline PCAP and allowlist |
 | `dump.cfg` | Capture interface, paths, packet limits and timeout configuration |
 | `white_list.txt` | Allowlisted IPv4/IPv6 addresses or CIDR networks, one per line |
 | `black_list.txt` | Legacy report file retained for historical context |
@@ -65,6 +66,20 @@ git clone https://github.com/faridarjmand/network-monitoring.git
 cd network-monitoring
 python3 dump.py --help
 ```
+
+### Try it with synthetic traffic
+
+No existing capture, third-party library, network access, or administrator privileges are needed. Create the demo files in a **new** directory and analyze them:
+
+```bash
+python3 demo.py demo-output
+python3 dump.py -r demo-output/sample.pcap --allowlist demo-output/allowlist.txt --format json --report demo-output/report.json --limit 0
+cat demo-output/report.json
+```
+
+The generated PCAP has three records: an IPv4 packet, a stacked-VLAN IPv6 packet, and an intentionally incomplete Ethernet frame. Only documentation addresses are used. You should see `packets_processed: 3`, `ipv4_packets: 1`, `ipv6_packets: 1`, `vlan_tagged_packets: 1`, and `skipped_packets: 1`. The two unlisted endpoints are `203.0.113.9` and `2001:db8:2::1`; see the full JSON example below. For a rerun, choose a different output directory; the generator refuses to replace existing directories or files.
+
+### Analyze your own capture
 
 To analyze an existing authorized Ethernet PCAP (replace the filename with your own trusted capture):
 
@@ -150,7 +165,7 @@ Legacy `tmp_file`, `dump_file`, and `read_timeout` settings are no longer used. 
 python3 -m unittest -v
 ```
 
-The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement, CIDR boundaries, invalid CIDRs, exact counters, empty runs, input protection, JSON reports, mixed IPv4/IPv6 captures, single and stacked VLAN tags, truncated and malformed headers, capture snaplen, and offline CLI output. No real network traffic is captured during tests.
+The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement, CIDR boundaries, invalid CIDRs, exact counters, empty runs, input protection, JSON reports, mixed IPv4/IPv6 captures, single and stacked VLAN tags, truncated and malformed headers, capture snaplen, and offline CLI output. The tests also exercise the demo generator and the actual CLI, assert deterministic bytes, and ensure existing demo directories are not overwritten. No real network traffic is captured during tests.
 
 ## Current limitations and roadmap
 

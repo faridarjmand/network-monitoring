@@ -1,5 +1,11 @@
 # Changelog
 
+## Reproducible offline demonstration
+
+- Add a standard-library demo generator for synthetic IPv4, stacked VLAN IPv6, and an incomplete Ethernet frame using only documentation IP addresses.
+- Document a no-privilege quick start with exact expected counters and unlisted endpoints; refuse to overwrite existing output directories.
+- Exercise the generator and real reporting CLI end to end in regression tests.
+
 ## Dual-stack endpoint and VLAN support
 
 - Decode IPv4 and IPv6 base headers from untagged Ethernet and standard 802.1Q/802.1ad VLAN frames, including bounded stacked tags. Skip malformed headers without treating them as endpoints.

@@ -7,3 +7,5 @@ __pycache__/
 unlisted-report.txt
 unlisted-report.json
 .network-report-*
+
+/demo-output/
