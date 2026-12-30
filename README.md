@@ -7,6 +7,7 @@
 A lightweight Python packet-capture and IPv4/IPv6 endpoint analysis prototype using standard-library Python for offline PCAP inspection and optional tcpdump for authorized live capture.
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+[![Offline tests](https://github.com/faridarjmand/network-monitoring/actions/workflows/offline-tests.yml/badge.svg)](https://github.com/faridarjmand/network-monitoring/actions/workflows/offline-tests.yml)
 ![Traffic analysis](https://img.shields.io/badge/Network-PCAP-16834b)
 ![Status](https://img.shields.io/badge/status-modernized-16834b)
 
@@ -166,6 +167,8 @@ python3 -m unittest -v
 ```
 
 The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement, CIDR boundaries, invalid CIDRs, exact counters, empty runs, input protection, JSON reports, mixed IPv4/IPv6 captures, single and stacked VLAN tags, truncated and malformed headers, capture snaplen, and offline CLI output. The tests also exercise the demo generator and the actual CLI, assert deterministic bytes, and ensure existing demo directories are not overwritten. No real network traffic is captured during tests.
+
+GitHub Actions runs the synthetic test suite and the documented offline demo on Python 3.10, 3.12 and 3.14 for pushes and pull requests. The demo check verifies the complete JSON report, not just the command exit code. The workflow needs only read access to the repository.
 
 ## Current limitations and roadmap
 

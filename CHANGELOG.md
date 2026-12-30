@@ -1,5 +1,11 @@
 # Changelog
 
+## Continuous offline verification
+
+- Add a read-only GitHub Actions workflow testing Python 3.10, 3.12 and 3.14 on pushes and pull requests.
+- Run all synthetic regression tests and the real offline CLI demo, asserting the full JSON schema and exact expected counters.
+- Document the matrix and add a workflow status badge. No live capture is performed.
+
 ## Reproducible offline demonstration
 
 - Add a standard-library demo generator for synthetic IPv4, stacked VLAN IPv6, and an incomplete Ethernet frame using only documentation IP addresses.

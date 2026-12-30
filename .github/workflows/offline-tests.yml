@@ -1,0 +1,49 @@
+name: Offline tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.12', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run synthetic regression tests
+        run: python -m unittest -v
+      - name: Verify the offline command-line demo
+        shell: bash
+        run: |
+          set -euo pipefail
+          python demo.py demo-output
+          python dump.py -r demo-output/sample.pcap --allowlist demo-output/allowlist.txt --format json --report demo-output/report.json --limit 0
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("demo-output/report.json").read_text())
+          expected = {
+              "schema_version": 2,
+              "packets_processed": 3,
+              "ipv4_packets": 1,
+              "ipv6_packets": 1,
+              "vlan_tagged_packets": 1,
+              "skipped_packets": 1,
+              "endpoint_observations": 4,
+              "unique_endpoints": 4,
+              "unique_allowlisted_endpoints": 2,
+              "unique_unlisted_endpoints": 2,
+              "unlisted_endpoints": ["203.0.113.9", "2001:db8:2::1"],
+          }
+          assert report == expected, report
+          PY
