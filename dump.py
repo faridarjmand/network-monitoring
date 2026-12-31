@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 import configparser
 import ipaddress
 import json
@@ -133,6 +134,34 @@ def read_allowlist(path):
                  for network in ipaddress.collapse_addresses(networks[version]))
 
 
+class AllowlistIndex:
+    """Index merged numeric intervals per family for logarithmic membership."""
+
+    def __init__(self, allowlist):
+        ranges = {4: [], 6: []}
+        for entry in allowlist:
+            network = ipaddress.ip_network(entry, strict=True)
+            ranges[network.version].append(
+                (int(network.network_address), int(network.broadcast_address)))
+        self._ranges = {}
+        for version, intervals in ranges.items():
+            merged = []
+            for start, end in sorted(intervals):
+                if merged and start <= merged[-1][1] + 1:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                else:
+                    merged.append((start, end))
+            self._ranges[version] = (
+                tuple(start for start, _ in merged),
+                tuple(end for _, end in merged))
+
+    def __contains__(self, address):
+        starts, ends = self._ranges[address.version]
+        value = int(address)
+        index = bisect_right(starts, value) - 1
+        return index >= 0 and value <= ends[index]
+
+
 def analyze_run(path, allowlist, limit=0):
     """Return exact counts for processed records and unique IPv4/IPv6 endpoints."""
     if limit < 0:
@@ -142,10 +171,7 @@ def analyze_run(path, allowlist, limit=0):
     seen = set()
     unlisted = set()
     packets = ipv4_packets = ipv6_packets = vlan_tagged_packets = observations = 0
-    networks = {4: [], 6: []}
-    for network in allowlist:
-        parsed = ipaddress.ip_network(network, strict=True)
-        networks[parsed.version].append(parsed)
+    index = AllowlistIndex(allowlist)
     with path.open('rb') as stream:
         for frame in pcap_packets(stream, limit):
             packets += 1
@@ -162,7 +188,7 @@ def analyze_run(path, allowlist, limit=0):
             for address in endpoints:
                 if address not in seen:
                     seen.add(address)
-                    if not any(address in network for network in networks[address.version]):
+                    if address not in index:
                         unlisted.add(address)
     addresses = [str(address) for address in sorted(unlisted, key=lambda a: (a.version, int(a)))]
     return {

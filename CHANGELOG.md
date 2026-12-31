@@ -1,5 +1,11 @@
 # Changelog
 
+## Efficient allowlist lookup
+
+- Pre-index and merge IPv4/IPv6 allowlist intervals by address family; use binary search for each unique endpoint instead of scanning every CIDR.
+- Preserve exact text and JSON report schema and classification, including IPv4-mapped IPv6 semantics.
+- Add synthetic regression tests covering unsorted and overlapping CIDRs, boundaries, empty lists, and full-family ranges.
+
 ## Continuous offline verification
 
 - Add a read-only GitHub Actions workflow testing Python 3.10, 3.12 and 3.14 on pushes and pull requests.

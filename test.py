@@ -6,7 +6,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from dump import CaptureError, analyze, analyze_run, ip_endpoints, ipv4_endpoints, main, pcap_packets, read_allowlist, write_report
+from dump import AllowlistIndex, CaptureError, analyze, analyze_run, ip_endpoints, ipv4_endpoints, main, pcap_packets, read_allowlist, write_report
 
 
 def ethernet_ipv4(src, dst):
@@ -90,6 +90,41 @@ class NetworkTests(unittest.TestCase):
         result = analyze_run(self.pcap, read_allowlist(self.allow))
         self.assertEqual(result['unique_allowlisted_endpoints'], 3)
         self.assertEqual(result['unlisted_endpoints'], ['198.51.100.3'])
+
+    def test_index_matches_naive_membership_for_mixed_overlapping_ranges(self):
+        entries = ('2001:db8:2::/48', '192.0.2.128/25', '192.0.2.0/25',
+                   '192.0.2.16/28', '198.51.100.1', '2001:db8::/48',
+                   '2001:db8:1::/48', '255.255.255.255', '::')
+        networks = tuple(map(ipaddress.ip_network, entries))
+        index = AllowlistIndex(iter(entries))
+        addresses = [ipaddress.IPv4Address(int(ipaddress.IPv4Address('192.0.1.254')) + i)
+                     for i in range(260)]
+        addresses.extend(map(ipaddress.ip_address, (
+            '198.51.100.0', '198.51.100.1', '198.51.100.2', '255.255.255.255',
+            '::', '::1', '::ffff:192.0.2.1', '2001:db8::',
+            '2001:db8:1:ffff:ffff:ffff:ffff:ffff', '2001:db8:2::',
+            '2001:db8:3::', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')))
+        for address in addresses:
+            with self.subTest(address=address):
+                self.assertEqual(address in index, any(address in n for n in networks))
+
+    def test_index_empty_and_full_address_families(self):
+        for entries in ((), ('0.0.0.0/0',), ('::/0',), ('0.0.0.0/0', '::/0')):
+            index = AllowlistIndex(entries)
+            for literal in ('0.0.0.0', '255.255.255.255', '::',
+                            'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'):
+                address = ipaddress.ip_address(literal)
+                self.assertEqual(address in index,
+                                 any(address in ipaddress.ip_network(n) for n in entries))
+
+    def test_analyze_accepts_unsorted_overlapping_allowlist_iterator(self):
+        self.pcap.write_bytes(sample_pcap([
+            ethernet_ipv4('192.0.2.5', '192.0.3.1'),
+            ethernet_ipv6('2001:db8::1', '2001:db9::1'),
+        ]))
+        self.assertEqual(analyze(self.pcap, iter((
+            '2001:db8::/32', '192.0.2.0/26', '192.0.2.0/24',
+        ))), ['192.0.3.1', '2001:db9::1'])
 
     def test_invalid_cidr_has_line_number(self):
         for bad in ('192.0.2.1/24', '192.0.2.0/33', '2001:db8::1/32', '2001:db8::/129', 'fe80::1%eth0',

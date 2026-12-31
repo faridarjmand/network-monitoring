@@ -183,3 +183,7 @@ GitHub Actions runs the synthetic test suite and the documented offline demo on 
 **Farid Arjmand Manesh** · DevOps, SRE & Platform Engineering
 
 [Website](https://farid.wtf/) · [Interactive portfolio](https://faridarjmand.github.io/) · [LinkedIn](https://www.linkedin.com/in/faridarjmand/) · [GitHub](https://github.com/faridarjmand)
+
+### Allowlist lookup performance
+
+The analyzer merges numeric CIDR intervals separately for IPv4 and IPv6 once per run, then uses binary search for each unique endpoint. Lookup scales logarithmically with the number of disjoint intervals rather than scanning all allowlisted networks per address. Report schema and classification remain unchanged.
