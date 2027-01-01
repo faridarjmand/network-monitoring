@@ -34,7 +34,7 @@ flowchart LR
     A[Authorized network traffic] --> B[Packet capture]
     B --> C[PCAP file]
     D[Existing PCAP] --> C
-    C --> E[Decode Ethernet, optional VLAN and IP headers]
+    C --> E[Decode Ethernet or Linux cooked, VLAN and IP headers]
     E --> F[Collect unique source and destination addresses]
     F --> G[Compare with allowlist]
     G --> H[Report unlisted endpoints]
@@ -43,7 +43,7 @@ flowchart LR
 The main script has two distinct modes:
 
 - **Capture mode:** records packets from a configured interface into a PCAP file.
-- **Offline analysis mode:** reads a recorded PCAP, decodes Ethernet/VLAN/IPv4/IPv6 headers, deduplicates source and destination addresses, and writes a fresh, deduplicated report of addresses absent from the allowlist.
+- **Offline analysis mode:** reads a recorded PCAP, decodes Ethernet or Linux cooked/VLAN/IPv4/IPv6 headers, deduplicates source and destination addresses, and writes a fresh, deduplicated report of addresses absent from the allowlist.
 
 ## Repository structure
 
@@ -82,7 +82,7 @@ The generated PCAP has three records: an IPv4 packet, a stacked-VLAN IPv6 packet
 
 ### Analyze your own capture
 
-To analyze an existing authorized Ethernet PCAP (replace the filename with your own trusted capture):
+To analyze an existing authorized Ethernet or Linux cooked PCAP (replace the filename with your own trusted capture):
 
 ```bash
 python3 dump.py -r sample.pcap --allowlist white_list.txt --report unlisted-report.txt --limit 0
@@ -137,9 +137,13 @@ Example for three synthetic records (one IPv4 packet, one VLAN-tagged IPv6 packe
 
 JSON consumers written for schema version 1 should account for the added IPv6 and VLAN counters and the expanded definition of endpoint totals. The text format is unchanged except that it can include IPv6 addresses.
 
+### Linux cooked captures (SLL and SLL2)
+
+Classic PCAP files using Linux cooked capture v1 (`LINKTYPE_LINUX_SLL`, 113) or v2 (`LINKTYPE_LINUX_SLL2`, 276), commonly produced by Linux `tcpdump -i any`, can be analyzed with the same offline command and report schema. The analyzer reads the protocol field from the appropriate fixed header and decodes optional VLAN tags and IPv4/IPv6 addresses. Incomplete link/IP headers are skipped; other link types are rejected without replacing an existing report. Interface indices and link-layer addresses are not included in the report.
+
 ### VLAN and IPv6 decoding
 
-Classic Ethernet captures can contain untagged traffic or VLAN-tagged traffic (IEEE 802.1Q EtherType 0x8100 and 802.1ad EtherType 0x88a8, including stacked tags up to eight). Endpoints are read from the IPv4 header or the fixed 40-byte IPv6 header. The tool does not parse IPv6 extension headers or transport payloads and does not infer a VLAN-specific security policy. If a capture is snapped after a complete IP header, its endpoint addresses remain usable; truncated Ethernet, VLAN or IP headers are skipped.
+Classic Ethernet captures can contain untagged traffic or VLAN-tagged traffic (IEEE 802.1Q EtherType 0x8100 and 802.1ad EtherType 0x88a8, including stacked tags up to eight). Endpoints are read from the IPv4 header or the fixed 40-byte IPv6 header. The tool does not parse IPv6 extension headers or transport payloads and does not infer a VLAN-specific security policy. If a capture is snapped after a complete IP header, its endpoint addresses remain usable; truncated Ethernet/Linux cooked, VLAN or IP headers are skipped.
 
 ### Live capture (optional)
 
@@ -166,13 +170,13 @@ Legacy `tmp_file`, `dump_file`, and `read_timeout` settings are no longer used. 
 python3 -m unittest -v
 ```
 
-The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement, CIDR boundaries, invalid CIDRs, exact counters, empty runs, input protection, JSON reports, mixed IPv4/IPv6 captures, single and stacked VLAN tags, truncated and malformed headers, capture snaplen, and offline CLI output. The tests also exercise the demo generator and the actual CLI, assert deterministic bytes, and ensure existing demo directories are not overwritten. No real network traffic is captured during tests.
+The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement, CIDR boundaries, invalid CIDRs, exact counters, empty runs, input protection, JSON reports, mixed IPv4/IPv6 captures, single and stacked VLAN tags, truncated and malformed headers, capture snaplen, Linux cooked v1/v2, and offline CLI output. The tests also exercise the demo generator and the actual CLI, assert deterministic bytes, and ensure existing demo directories are not overwritten. No real network traffic is captured during tests.
 
 GitHub Actions runs the synthetic test suite and the documented offline demo on Python 3.10, 3.12 and 3.14 for pushes and pull requests. The demo check verifies the complete JSON report, not just the command exit code. The workflow needs only read access to the repository.
 
 ## Current limitations and roadmap
 
-- Classic PCAP with Ethernet IPv4/IPv6 and standard 802.1Q/802.1ad VLAN tags is supported. PCAPNG, Linux cooked captures, other link types, proprietary VLAN EtherTypes, and more than eight stacked tags are unsupported.
+- Classic PCAP with Ethernet or Linux cooked SLL/SLL2 IPv4/IPv6 and standard 802.1Q/802.1ad VLAN tags is supported. PCAPNG, other link types, proprietary VLAN EtherTypes, and more than eight stacked tags are unsupported.
 - Address extraction is based on captured headers; it does not validate transport payloads, reassemble fragments, decapsulate tunnels, verify checksums, parse IPv6 extension headers, or distinguish ingress interfaces and VLAN IDs in the report. The allowlist is global across VLANs.
 - Unlisted addresses are reported, never automatically blocked.
 - The optional live capture wrapper has not been exercised against a real network in the test suite.

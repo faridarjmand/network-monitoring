@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture authorized Ethernet traffic or inspect a classic PCAP offline."""
+"""Capture authorized traffic or inspect a classic Ethernet/Linux cooked PCAP offline."""
 from __future__ import annotations
 
 import argparse
@@ -21,6 +21,8 @@ PCAP_MAGIC = {
     b'\x4d\x3c\xb2\xa1': '<', b'\xa1\xb2\x3c\x4d': '>',
 }
 MAX_PACKET = 16 * 1024 * 1024
+LINK_ETHERNET, LINK_LINUX_SLL, LINK_LINUX_SLL2 = 1, 113, 276
+SUPPORTED_LINKTYPES = (LINK_ETHERNET, LINK_LINUX_SLL, LINK_LINUX_SLL2)
 VLAN_ETHERTYPES = frozenset((0x8100, 0x88A8))
 MAX_VLAN_TAGS = 8
 
@@ -29,8 +31,8 @@ class CaptureError(ValueError):
     """Invalid or unsupported capture data."""
 
 
-def pcap_packets(stream, limit=0):
-    """Yield Ethernet frames one at a time; limit=0 means read to EOF."""
+def _pcap_records(stream, limit=0):
+    """Yield (link type, captured packet); limit=0 means read to EOF."""
     header = stream.read(24)
     if len(header) != 24 or header[:4] not in PCAP_MAGIC:
         raise CaptureError('Expected a classic PCAP global header (not PCAPNG).')
@@ -38,8 +40,9 @@ def pcap_packets(stream, limit=0):
     major, minor, _, _, snaplen, linktype = struct.unpack(endian + 'HHiIII', header[4:])
     if (major, minor) != (2, 4):
         raise CaptureError(f'Unsupported PCAP version: {major}.{minor}')
-    if linktype & 0xFFFF != 1:
-        raise CaptureError('Only Ethernet (DLT_EN10MB) captures are supported.')
+    linktype &= 0xFFFF
+    if linktype not in SUPPORTED_LINKTYPES:
+        raise CaptureError(f'Unsupported PCAP link type: {linktype}; expected Ethernet, Linux SLL or SLL2.')
     if not 0 < snaplen <= MAX_PACKET:
         raise CaptureError('Invalid or excessively large capture snapshot length.')
     count = 0
@@ -56,15 +59,28 @@ def pcap_packets(stream, limit=0):
         if len(packet) != captured:
             raise CaptureError('Truncated PCAP packet.')
         count += 1
+        yield linktype, packet
+
+
+def pcap_packets(stream, limit=0):
+    """Yield captured packet bytes for supported classic PCAP link types."""
+    for _, packet in _pcap_records(stream, limit):
         yield packet
 
 
-def _ethernet_payload(frame):
+def _link_payload(frame, linktype):
     """Return EtherType, IP header offset and tag count, or None if malformed."""
-    if len(frame) < 14:
+    if linktype == LINK_ETHERNET:
+        offset, protocol_offset = 14, 12
+    elif linktype == LINK_LINUX_SLL:
+        offset, protocol_offset = 16, 14
+    elif linktype == LINK_LINUX_SLL2:
+        offset, protocol_offset = 20, 0
+    else:
         return None
-    ether_type = int.from_bytes(frame[12:14], 'big')
-    offset = 14
+    if len(frame) < offset:
+        return None
+    ether_type = int.from_bytes(frame[protocol_offset:protocol_offset + 2], 'big')
     tags = 0
     while ether_type in VLAN_ETHERTYPES:
         # A VLAN header carries a 2-byte TCI followed by the next EtherType.
@@ -76,9 +92,9 @@ def _ethernet_payload(frame):
     return ether_type, offset, tags
 
 
-def _decode_endpoints(frame):
+def _decode_endpoints(frame, linktype=LINK_ETHERNET):
     """Return address objects and tag count from a valid IPv4/IPv6 base header."""
-    payload = _ethernet_payload(frame)
+    payload = _link_payload(frame, linktype)
     if payload is None:
         return (), 0
     ether_type, offset, tags = payload
@@ -173,9 +189,9 @@ def analyze_run(path, allowlist, limit=0):
     packets = ipv4_packets = ipv6_packets = vlan_tagged_packets = observations = 0
     index = AllowlistIndex(allowlist)
     with path.open('rb') as stream:
-        for frame in pcap_packets(stream, limit):
+        for linktype, frame in _pcap_records(stream, limit):
             packets += 1
-            endpoints, tags = _decode_endpoints(frame)
+            endpoints, tags = _decode_endpoints(frame, linktype)
             if not endpoints:
                 continue
             if endpoints[0].version == 4:
@@ -261,7 +277,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--capture', action='store_true', help='Explicitly capture authorized local traffic.')
-    modes.add_argument('-r', '--read', type=Path, help='Analyze an existing Ethernet PCAP (default mode).')
+    modes.add_argument('-r', '--read', type=Path, help='Analyze an existing Ethernet or Linux cooked PCAP (default mode).')
     parser.add_argument('-i', '--interface', help='Interface for --capture.')
     parser.add_argument('-w', '--write', type=Path, help='New PCAP output for --capture.')
     parser.add_argument('--config', type=Path, default=Path('dump.cfg'))

@@ -1,5 +1,11 @@
 # Changelog
 
+## Linux cooked capture support
+
+- Analyze classic PCAP files with Linux cooked v1 (SLL) or v2 (SLL2) headers, including IPv4/IPv6 and stacked VLAN tags.
+- Preserve the Ethernet helpers and existing text/JSON schema; skip incomplete link/IP headers and reject unsupported link types without overwriting reports.
+- Add offline synthetic coverage of both link types, both PCAP byte orders, VLAN decoding, limits, truncation, and CLI/report behavior.
+
 ## Efficient allowlist lookup
 
 - Pre-index and merge IPv4/IPv6 allowlist intervals by address family; use binary search for each unique endpoint instead of scanning every CIDR.

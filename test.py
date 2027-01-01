@@ -27,6 +27,18 @@ def tagged(frame, *types):
     return frame[:12] + tags + frame[12:]
 
 
+def cooked(frame, linktype):
+    """Convert a synthetic Ethernet frame to a Linux cooked header."""
+    protocol = int.from_bytes(frame[12:14], 'big')
+    if linktype == 113:
+        header = struct.pack('!HHH8sH', 0, 1, 6, b'\x00' * 8, protocol)
+    elif linktype == 276:
+        header = struct.pack('!HHIHBB8s', protocol, 0, 2, 1, 0, 6, b'\x00' * 8)
+    else:
+        raise ValueError('Unsupported synthetic cooked header')
+    return header + frame[14:]
+
+
 def sample_pcap(frames, endian='<', linktype=1):
     data = struct.pack(endian + 'IHHIIII', 0xA1B2C3D4, 2, 4, 0, 0, 65535, linktype)
     for frame in frames:
@@ -64,6 +76,54 @@ class NetworkTests(unittest.TestCase):
 
     def test_non_ethernet(self):
         with self.assertRaises(CaptureError): list(pcap_packets(io.BytesIO(sample_pcap([],linktype=101))))
+
+    def test_linux_cooked_mixed_frames_and_vlan_match_ethernet(self):
+        v6 = ethernet_ipv6('2001:db8::1', '2001:db8::2')
+        arp = b'\x00' * 12 + b'\x08\x06' + b'\x00' * 40
+        frames = [self.frame, tagged(v6, 0x88A8, 0x8100),
+                  tagged(self.frame, 0x8100), arp]
+        self.allow.write_text('192.0.2.0/24\n2001:db8::1\n')
+        allowlist = read_allowlist(self.allow)
+        self.pcap.write_bytes(sample_pcap(frames))
+        expected = analyze_run(self.pcap, allowlist)
+        self.assertEqual(expected['vlan_tagged_packets'], 2)
+        self.assertEqual(expected['unlisted_endpoints'], [self.dst, '2001:db8::2'])
+        for linktype in (113, 276):
+            for endian in ('<', '>'):
+                with self.subTest(linktype=linktype, endian=endian):
+                    packets = [cooked(frame, linktype) for frame in frames]
+                    self.pcap.write_bytes(sample_pcap(packets, endian, linktype))
+                    self.assertEqual(analyze_run(self.pcap, allowlist), expected)
+                    self.assertEqual(list(pcap_packets(io.BytesIO(self.pcap.read_bytes()), 2)), packets[:2])
+                    self.assertEqual(analyze_run(self.pcap, allowlist, 2)['packets_processed'], 2)
+
+    def test_linux_cooked_truncated_headers_and_vlan_skipped(self):
+        for linktype, header_length in ((113, 16), (276, 20)):
+            with self.subTest(linktype=linktype):
+                packet = cooked(self.frame, linktype)
+                vlan = cooked(tagged(self.frame, 0x8100), linktype)
+                bad = [b'', packet[:header_length - 1], packet[:-1], vlan[:header_length + 3]]
+                self.pcap.write_bytes(sample_pcap(bad + [packet], linktype=linktype))
+                result = analyze_run(self.pcap, ())
+                self.assertEqual(result['skipped_packets'], len(bad))
+                self.assertEqual(result['ipv4_packets'], 1)
+                self.assertEqual(result['vlan_tagged_packets'], 0)
+                self.assertEqual(result['unlisted_endpoints'], [self.src, self.dst])
+
+    def test_linux_cooked_cli_json_and_unsupported_linktype_preserves_report(self):
+        config = self.root / 'dump.cfg'
+        config.write_text('[Variable]\npacket_limit=0\n')
+        args = ['--config', str(config), '-r', str(self.pcap), '--allowlist', str(self.allow),
+                '--report', str(self.report), '--format', 'json']
+        for linktype in (113, 276):
+            with self.subTest(linktype=linktype):
+                self.pcap.write_bytes(sample_pcap([cooked(self.frame, linktype)], linktype=linktype))
+                self.assertEqual(main(args), 0)
+                self.assertEqual(json.loads(self.report.read_text())['unlisted_endpoints'], [self.dst])
+        previous = self.report.read_bytes()
+        self.pcap.write_bytes(sample_pcap([], linktype=101))
+        self.assertEqual(main(args), 1)
+        self.assertEqual(self.report.read_bytes(), previous)
 
     def test_invalid_allowlist(self):
         self.allow.write_text('192.0.2.1\nnot-an-ip\n')
