@@ -286,6 +286,8 @@ def main(argv=None):
     parser.add_argument('--format', dest='report_format', choices=('text', 'json'),
                         default='text', help='Offline report format (default: text).')
     parser.add_argument('--limit', type=int, help='Maximum packets; 0 means all packets in offline mode.')
+    parser.add_argument('--fail-on-unlisted', action='store_true',
+                        help='Write the offline report, then exit 3 if unlisted endpoints were found.')
     args = parser.parse_args(argv)
     try:
         cfg = load_config(args.config)
@@ -293,8 +295,8 @@ def main(argv=None):
         if limit < 0:
             raise ValueError('Packet limit cannot be negative.')
         if args.capture:
-            if args.report_format != 'text' or args.report or args.allowlist:
-                raise ValueError('Report format, allowlist and report options are for offline analysis.')
+            if args.report_format != 'text' or args.report or args.allowlist or args.fail_on_unlisted:
+                raise ValueError('Report format, allowlist, report and fail-on-unlisted options are for offline analysis.')
             interface = args.interface or cfg.get('dev', '')
             dest = args.write or Path(strftime('%Y-%m-%d-%H%M%S.pcap'))
             capture(interface, dest, limit, cfg.getint('max_bytes', fallback=1024),
@@ -320,6 +322,8 @@ def main(argv=None):
         print(f"{result['packets_processed']} packet(s) processed; "
               f"{result['unique_unlisted_endpoints']} unique unlisted IP endpoint(s); "
               f"report: {report}")
+        if args.fail_on_unlisted and result['unique_unlisted_endpoints']:
+            return 3
         return 0
     except (OSError, ValueError, configparser.Error, subprocess.CalledProcessError) as exc:
         print(f'Error: {exc}', file=sys.stderr)

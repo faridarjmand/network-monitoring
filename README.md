@@ -90,6 +90,23 @@ python3 dump.py -r sample.pcap --allowlist white_list.txt --report unlisted-repo
 
 The report contains one unique unlisted IP address per line, sorted numerically within each family, IPv4 before IPv6. It replaces the previous report atomically only after successful analysis. Set `--limit 0` to process the entire offline file. No traffic is collected unless you deliberately select `--capture`.
 
+### Optional allowlist check for automation
+
+For a scheduled offline check or CI job that should flag unlisted endpoints:
+
+```bash
+python3 dump.py -r sample.pcap --allowlist white_list.txt --format json --report unlisted-report.json --limit 0 --fail-on-unlisted
+```
+
+The report is written atomically before the process returns. Exit codes:
+
+- `0`: analysis completed; with the flag, no unlisted endpoints were found.
+- `3`: analysis completed and found at least one unlisted endpoint; the report is available in either output format.
+- `1`: input, configuration, or report error; an earlier report is preserved if analysis fails.
+- `2`: invalid command-line arguments; `130`: interrupted.
+
+Without the flag, a successful analysis still returns `0` even when it finds unlisted endpoints. The check covers only decoded endpoints in processed records; skipped packets, capture limits, and an empty capture can hide observations. It is not proof that a network is safe or complete, and never changes firewall rules. The flag is rejected in live capture mode.
+
 ### CIDR allowlists
 
 Allowlist entries accept individual IPv4 or IPv6 addresses and aligned CIDR networks. Blank lines and comments are ignored. Overlapping ranges are collapsed separately by address family; a single host is equivalent to a /32 (IPv4) or /128 (IPv6). IPv4-mapped IPv6 addresses remain IPv6 addresses for matching. Invalid entries, scoped IPv6 literals (such as `fe80::1%eth0`), and CIDRs with host bits set (such as `192.0.2.7/24`) are rejected with a line number rather than silently widened.
@@ -170,7 +187,7 @@ Legacy `tmp_file`, `dump_file`, and `read_timeout` settings are no longer used. 
 python3 -m unittest -v
 ```
 
-The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement, CIDR boundaries, invalid CIDRs, exact counters, empty runs, input protection, JSON reports, mixed IPv4/IPv6 captures, single and stacked VLAN tags, truncated and malformed headers, capture snaplen, Linux cooked v1/v2, and offline CLI output. The tests also exercise the demo generator and the actual CLI, assert deterministic bytes, and ensure existing demo directories are not overwritten. No real network traffic is captured during tests.
+The tests generate synthetic PCAP frames using documentation IP ranges. They cover endpoint extraction, deduplication, allowlist validation, byte order, limits, truncated files, unsupported link types, report replacement, CIDR boundaries, invalid CIDRs, exact counters, empty runs, input protection, JSON reports, mixed IPv4/IPv6 captures, single and stacked VLAN tags, truncated and malformed headers, capture snaplen, Linux cooked v1/v2, offline CLI output, and explicit allowlist-check exit codes. The tests also exercise the demo generator and the actual CLI, assert deterministic bytes, and ensure existing demo directories are not overwritten. No real network traffic is captured during tests.
 
 GitHub Actions runs the synthetic test suite and the documented offline demo on Python 3.10, 3.12 and 3.14 for pushes and pull requests. The demo check verifies the complete JSON report, not just the command exit code. The workflow needs only read access to the repository.
 

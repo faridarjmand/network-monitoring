@@ -1,5 +1,11 @@
 # Changelog
 
+## Optional offline allowlist check
+
+- Add `--fail-on-unlisted` for automated offline checks. Return status 3 after successfully writing the report when unlisted endpoints are found.
+- Preserve default exit behavior and report schema; distinguish findings from input errors and reject the flag in live capture mode.
+- Verify text and JSON output, clean results, capture limits, and report preservation on corrupt input through the actual CLI.
+
 ## Linux cooked capture support
 
 - Analyze classic PCAP files with Linux cooked v1 (SLL) or v2 (SLL2) headers, including IPv4/IPv6 and stacked VLAN tags.
